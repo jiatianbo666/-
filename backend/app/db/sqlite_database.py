@@ -1,6 +1,7 @@
 import os
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
+from sqlalchemy import text
 
 # SQLite数据库URL
 DATABASE_URL = "sqlite+aiosqlite:///./kaoyan_mindcoach.db"
@@ -40,6 +41,7 @@ async def create_tables():
         from app.models.messenger import MessengerEntry  
         from app.models.mood import MoodEntry
         from app.models.task import TaskEntry
+        from app.models.calendar_note import CalendarNote
         # 注意：以下是 Pydantic 模型，不是 SQLAlchemy 模型，所以不需要导入
         # - app.models.painting.PaintingEntry
         # - app.models.report.WeeklyReport  
@@ -52,3 +54,10 @@ async def create_tables():
     
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # 兼容旧库：为 calendar_notes 补充 sprint_no_cancel 字段
+        table_info = await conn.execute(text("PRAGMA table_info(calendar_notes)"))
+        existing_columns = [row[1] for row in table_info.fetchall()]
+        if "sprint_no_cancel" not in existing_columns:
+            await conn.execute(
+                text("ALTER TABLE calendar_notes ADD COLUMN sprint_no_cancel BOOLEAN NOT NULL DEFAULT 0")
+            )

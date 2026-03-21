@@ -63,7 +63,7 @@ export async function getMonthStressScores(token, year, month) {
   
   try {
     const response = await fetch(
-      `/api/calendar-notes/stress-scores/range?start_date=${startDate}&end_date=${endDate}`,
+      `/api/v1/calendar-notes/stress-scores/range?start_date=${startDate}&end_date=${endDate}`,
       {
         headers: {
           'Authorization': `Bearer ${token}`
@@ -90,7 +90,7 @@ export async function getMonthStressScores(token, year, month) {
  */
 export async function recalculateAllStressScores(token) {
   try {
-    const response = await fetch('/api/calendar-notes/recalculate-all-stress', {
+    const response = await fetch('/api/v1/calendar-notes/recalculate-all-stress', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${token}`
@@ -116,7 +116,7 @@ export async function recalculateAllStressScores(token) {
  */
 export async function createOrUpdateCalendarNote(token, noteData) {
   try {
-    const response = await fetch('/api/calendar-notes/', {
+    const response = await fetch('/api/v1/calendar-notes/', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -151,7 +151,7 @@ export async function createOrUpdateCalendarNote(token, noteData) {
  */
 export async function updateNoteProgress(token, noteId, progress) {
   try {
-    const response = await fetch(`/api/calendar-notes/${noteId}`, {
+    const response = await fetch(`/api/v1/calendar-notes/${noteId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',

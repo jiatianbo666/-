@@ -139,6 +139,23 @@
     <div class="main-content-layout">
       <!-- 左侧：任务气泡链条区域 -->
       <section class="left-panel task-bubbles-section">
+        <section class="urgent-ddl-section">
+          <h3 class="urgent-ddl-title">紧急DDL（TOP 3）</h3>
+          <div v-if="urgentDdls.length" class="urgent-ddl-list">
+            <div v-for="item in urgentDdls" :key="item.id" class="urgent-ddl-item">
+              <div class="urgent-ddl-main">
+                <div class="urgent-ddl-text">{{ item.content }}</div>
+                <div class="urgent-ddl-date">截止：{{ item.ddlDate }}</div>
+              </div>
+              <div class="urgent-ddl-meta">
+                <div class="urgent-days">剩余{{ item.daysLeft }}天</div>
+                <div class="urgent-stress">压力 {{ item.stressScore }}</div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="urgent-ddl-empty">暂无DDL记录</div>
+        </section>
+
         <div class="task-cloud">
           <h2 class="section-title todolist-title">ToDoList</h2>
           
@@ -320,6 +337,7 @@ export default {
     // Todo List 相关
     const newTodo = ref('')
     const todos = ref([]) // 从空数组开始，将从API加载
+    const urgentDdls = ref([])
 
     // 计算在线学习时长（格式化显示）
     const formattedStudyTime = computed(() => {
@@ -369,6 +387,48 @@ export default {
         }
       } catch (error) {
         console.error('获取今日任务失败:', error)
+      }
+    }
+
+    // 获取并计算最紧急的3个DDL（来自学习日历calendar-notes）
+    const fetchUrgentDdls = async () => {
+      try {
+        const token = authStore.getToken
+        if (!token) return
+
+        const response = await axios.get('/api/v1/calendar-notes/', {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        })
+
+        const today = new Date()
+        const notes = Array.isArray(response.data) ? response.data : []
+
+        const ranked = notes
+          .filter(note => note.ddl_date)
+          .map(note => {
+            const ddl = new Date(`${note.ddl_date}T00:00:00`)
+            const diffMs = ddl - new Date(today.getFullYear(), today.getMonth(), today.getDate())
+            const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24))
+            return {
+              id: note.id,
+              content: note.note_text || '未填写内容',
+              ddlDate: note.ddl_date,
+              daysLeft,
+              stressScore: note.stress_score ?? 0
+            }
+          })
+          // 越临近且压力越高越靠前
+          .sort((a, b) => {
+            if (a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft
+            return b.stressScore - a.stressScore
+          })
+          .slice(0, 3)
+
+        urgentDdls.value = ranked
+      } catch (error) {
+        console.error('获取紧急DDL失败:', error)
       }
     }
 
@@ -555,7 +615,7 @@ export default {
           notes: null  // 可以留空，用户以后可以添加备注功能
         }
 
-        const response = await axios.post('/moods/', moodData, {
+        const response = await axios.post('/api/v1/moods/', moodData, {
           headers: {
             'Authorization': `Bearer ${token}`,
             'Content-Type': 'application/json'
@@ -614,6 +674,9 @@ export default {
       
       // 获取今日任务
       fetchTodayTasks()
+
+      // 获取紧急DDL
+      fetchUrgentDdls()
       
       // 可以设置定期刷新情绪数据（例如每5分钟）
       const moodInterval = setInterval(fetchLatestMoodData, 5 * 60 * 1000)
@@ -642,6 +705,7 @@ export default {
       stressLevel,
       newTodo,
       todos,
+      urgentDdls,
       showMoodModal,
       selectedMood,
       tempStressLevel,
@@ -679,6 +743,77 @@ export default {
   height: 100%;
   pointer-events: none;
   z-index: 0;
+}
+
+.urgent-ddl-section {
+  width: 86%;
+  margin: 0 auto 16px auto;
+  background: rgba(255, 255, 255, 0.72);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.urgent-ddl-title {
+  margin: 0 0 10px 0;
+  font-size: 16px;
+  color: #394b59;
+}
+
+.urgent-ddl-list {
+  display: grid;
+  gap: 8px;
+}
+
+.urgent-ddl-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #fff;
+  border-radius: 10px;
+  padding: 10px 12px;
+  border-left: 4px solid #ff8a65;
+}
+
+.urgent-ddl-main {
+  min-width: 0;
+}
+
+.urgent-ddl-text {
+  font-size: 14px;
+  color: #2c3e50;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 600px;
+}
+
+.urgent-ddl-date {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #7f8c8d;
+}
+
+.urgent-ddl-meta {
+  text-align: right;
+  margin-left: 12px;
+}
+
+.urgent-days {
+  font-size: 13px;
+  font-weight: 700;
+  color: #d35400;
+}
+
+.urgent-stress {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #8e44ad;
+}
+
+.urgent-ddl-empty {
+  font-size: 13px;
+  color: #7f8c8d;
 }
 
 .wave {

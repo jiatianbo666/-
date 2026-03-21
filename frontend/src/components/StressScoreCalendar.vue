@@ -213,7 +213,7 @@ export default {
         const token = this.$store.state.auth?.token;
         if (!token) return;
         
-        const response = await fetch('/api/calendar-notes/', {
+        const response = await fetch('/api/v1/calendar-notes/', {
           headers: {
             'Authorization': `Bearer ${token}`
           }

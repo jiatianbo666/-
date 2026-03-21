@@ -65,7 +65,7 @@ export default {
             examDateISO = new Date(examDate.value + 'T00:00:00Z').toISOString()
           }
           
-          const response = await axios.put('/auth/me', {
+          const response = await axios.put('/api/v1/auth/me', {
             exam_date: examDateISO,
             selected_subjects: selectedSubjects.value,
             ai_companion_style: aiCompanionStyle.value

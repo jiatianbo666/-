@@ -42,6 +42,7 @@
         >
           {{ dateNotes[formatDate(date)] }}
         </span>
+
         <!-- 紧张分数指示器 -->
         <div 
           v-if="date && getStressScore(date) > 0" 
@@ -124,6 +125,48 @@
         </div>
       </div>
     </div>
+
+    <!-- 延时DDL_planner：过期未完成提示 -->
+    <div v-if="overdueDdlPrompt" class="overdue-planner">
+      <div class="overdue-text">
+        您的一项日程“{{ overdueDdlPrompt.note_text || '未命名DDL' }}”没有完成，
+        建议将这个DDL挪到日期 {{ overdueDdlPrompt.recommendation_start }} 至 {{ overdueDdlPrompt.recommendation_end }} 之间。
+      </div>
+      <div class="overdue-actions">
+        <input
+          type="date"
+          v-model="selectedMoveDate"
+          class="move-date-input"
+        />
+        <button class="btn btn-save" @click="moveOverdueDdl">确认挪动</button>
+      </div>
+    </div>
+
+    <!-- 冲刺期外：提示不要把任务堆到最后三个月 -->
+    <div v-if="sprintShiftPrompt" class="overdue-planner sprint-shift-planner">
+      <div class="overdue-text">
+        距离考研冲刺期还有时间，检测到日程“{{ sprintShiftPrompt.note_text || '未命名DDL' }}”被安排在冲刺期内
+        （{{ sprintShiftPrompt.ddl_date }}）。建议尽量不要把事情都放在最后三个月完成，可前移到
+        {{ sprintShiftPrompt.recommendation_start }} 至 {{ sprintShiftPrompt.recommendation_end }} 之间。
+      </div>
+      <div class="overdue-actions">
+        <input type="date" v-model="sprintMoveDate" class="move-date-input" />
+        <button class="btn btn-save" @click="moveSprintDdlForward">确认前移</button>
+        <button class="btn btn-clear" @click="skipSprintShift">不挪</button>
+      </div>
+    </div>
+
+    <!-- 冲刺期内：红/褐色紧急DDL，提示取消 -->
+    <div v-if="sprintUrgentPrompt" class="overdue-planner sprint-cancel-planner">
+      <div class="overdue-text">
+        当前已进入考前最后三个月。检测到“{{ sprintUrgentPrompt.note_text || '未命名DDL' }}”属于非常紧急DDL
+        （压力值 {{ sprintUrgentPrompt.stress_score || 0 }}，红/褐等级）。建议优先取消该DDL以减少冲刺期负担。
+      </div>
+      <div class="overdue-actions">
+        <button class="btn btn-clear" @click="cancelSprintUrgentDdl">确认取消DDL</button>
+        <button class="btn btn-save" @click="keepSprintUrgentDdl">不取消（降压）</button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -154,6 +197,15 @@ export default {
     const dateProgress = ref({})  // 存储每个日期的DDL进度
     const dateDdlDates = ref({})  // 存储每个日期的DDL截止日期
     const dateStressScores = ref({})  // 存储每个日期的紧张分数
+    const calendarNotesRaw = ref([])
+    const overdueDdlPrompt = ref(null)
+    const selectedMoveDate = ref('')
+    const sprintShiftPrompt = ref(null)
+    const sprintMoveDate = ref('')
+    const sprintUrgentPrompt = ref(null)
+    const dismissedSprintShiftKey = ref('')
+    const dismissedSprintUrgentKey = ref('')
+
 
     const weekDays = ['日', '一', '二', '三', '四', '五', '六']
 
@@ -248,6 +300,206 @@ export default {
       // 进度条滑动时的回调，确保响应式更新
     }
 
+    const toDateOnly = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+
+    const formatDateObj = (d) => {
+      const y = d.getFullYear()
+      const m = String(d.getMonth() + 1).padStart(2, '0')
+      const day = String(d.getDate()).padStart(2, '0')
+      return `${y}-${m}-${day}`
+    }
+
+    const getExamDateOnly = () => {
+      const examDateRaw = authStore.getUser?.exam_date
+      if (!examDateRaw) return null
+      const examDate = new Date(examDateRaw)
+      if (Number.isNaN(examDate.getTime())) return null
+      return toDateOnly(examDate)
+    }
+
+    const getSprintWindow = () => {
+      const examDate = getExamDateOnly()
+      if (!examDate) return null
+      const sprintStart = new Date(examDate)
+      sprintStart.setDate(sprintStart.getDate() - 90)
+      return { examDate, sprintStart }
+    }
+
+    // 与后端 calculate_stress_score 保持同构（简化版）
+    const predictStressScore = (ddlDateStr, progress) => {
+      if (!ddlDateStr || progress >= 100) return 0
+      const today = toDateOnly(new Date())
+      const ddl = new Date(`${ddlDateStr}T00:00:00`)
+      const daysRemaining = Math.floor((toDateOnly(ddl) - today) / (1000 * 60 * 60 * 24))
+      if (daysRemaining < 0) return 100
+
+      let timeStress = 0
+      if (daysRemaining >= 30) {
+        timeStress = 0
+      } else {
+        timeStress = Math.pow((30 - daysRemaining) / 30, 1.5) * 100
+      }
+      const progressStress = 100 - (progress || 0)
+      const score = daysRemaining <= 7
+        ? timeStress * 0.7 + progressStress * 0.3
+        : timeStress * 0.5 + progressStress * 0.5
+      return Math.min(100, Math.max(0, Math.round(score)))
+    }
+
+    const computeRecommendationWindow = (note) => {
+      const today = toDateOnly(new Date())
+      const start = new Date(today)
+      start.setDate(start.getDate() + 1) // 从明天开始推荐
+      const end = new Date(today)
+      end.setDate(end.getDate() + 14) // 不延长太久：默认14天
+
+      let bestDate = null
+      let bestScore = Number.POSITIVE_INFINITY
+
+      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+        const key = formatDateObj(d)
+        const hasDdl = Boolean(dateDdlDates.value[key])
+        const predictedStress = predictStressScore(key, note.progress || 0)
+
+        // 打分：避开已有DDL和高压力日，同时避免拖太久
+        const dayOffset = Math.floor((toDateOnly(d) - start) / (1000 * 60 * 60 * 24))
+        const score =
+          (hasDdl ? 55 : 0) +
+          predictedStress * 0.7 +
+          dayOffset * 2
+
+        if (score < bestScore) {
+          bestScore = score
+          bestDate = new Date(d)
+        }
+      }
+
+      const chosen = bestDate || start
+      const rangeStart = new Date(chosen)
+      rangeStart.setDate(rangeStart.getDate() - 2)
+      const rangeEnd = new Date(chosen)
+      rangeEnd.setDate(rangeEnd.getDate() + 2)
+
+      const clampedStart = rangeStart < start ? start : rangeStart
+      const clampedEnd = rangeEnd > end ? end : rangeEnd
+
+      return {
+        bestDate: formatDateObj(chosen),
+        recommendationStart: formatDateObj(clampedStart),
+        recommendationEnd: formatDateObj(clampedEnd)
+      }
+    }
+
+    const computePreSprintMoveWindow = (note, sprintStartDate) => {
+      const today = toDateOnly(new Date())
+      const start = new Date(today)
+      start.setDate(start.getDate() + 1)
+      const end = new Date(sprintStartDate)
+      end.setDate(end.getDate() - 1)
+
+      if (end < start) return null
+
+      let bestDate = null
+      let bestScore = Number.POSITIVE_INFINITY
+      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+        const key = formatDateObj(d)
+        const hasDdl = Boolean(dateDdlDates.value[key])
+        const predictedStress = predictStressScore(key, note.progress || 0)
+        const dayOffset = Math.floor((toDateOnly(d) - start) / (1000 * 60 * 60 * 24))
+        const score = (hasDdl ? 50 : 0) + predictedStress * 0.7 + dayOffset * 2
+        if (score < bestScore) {
+          bestScore = score
+          bestDate = new Date(d)
+        }
+      }
+
+      const chosen = bestDate || start
+      const rangeStart = new Date(chosen)
+      rangeStart.setDate(rangeStart.getDate() - 2)
+      const rangeEnd = new Date(chosen)
+      rangeEnd.setDate(rangeEnd.getDate() + 2)
+      const clampedStart = rangeStart < start ? start : rangeStart
+      const clampedEnd = rangeEnd > end ? end : rangeEnd
+      return {
+        bestDate: formatDateObj(chosen),
+        recommendationStart: formatDateObj(clampedStart),
+        recommendationEnd: formatDateObj(clampedEnd)
+      }
+    }
+
+    const refreshOverduePrompt = () => {
+      const todayKey = formatDateObj(toDateOnly(new Date()))
+      const overdue = (calendarNotesRaw.value || [])
+        .filter(note => note.ddl_date && (note.progress || 0) < 100)
+        .filter(note => note.ddl_date < todayKey)
+        .sort((a, b) => (b.stress_score || 0) - (a.stress_score || 0))
+
+      if (!overdue.length) {
+        overdueDdlPrompt.value = null
+        selectedMoveDate.value = ''
+        return
+      }
+
+      const target = overdue[0]
+      const recommendation = computeRecommendationWindow(target)
+      overdueDdlPrompt.value = {
+        ...target,
+        recommendation_start: recommendation.recommendationStart,
+        recommendation_end: recommendation.recommendationEnd,
+        recommended_date: recommendation.bestDate
+      }
+      selectedMoveDate.value = recommendation.bestDate
+    }
+
+    const refreshSprintPrompts = () => {
+      sprintShiftPrompt.value = null
+      sprintUrgentPrompt.value = null
+      const sprintWindow = getSprintWindow()
+      if (!sprintWindow) return
+
+      const today = toDateOnly(new Date())
+      const sprintStartKey = formatDateObj(sprintWindow.sprintStart)
+      const examKey = formatDateObj(sprintWindow.examDate)
+
+      const activeDdl = (calendarNotesRaw.value || [])
+        .filter(note => note.ddl_date && (note.progress || 0) < 100)
+
+      if (today < sprintWindow.sprintStart) {
+        const insideSprintDdls = activeDdl
+          .filter(note => note.ddl_date >= sprintStartKey && note.ddl_date <= examKey)
+          .sort((a, b) => (b.stress_score || 0) - (a.stress_score || 0))
+
+        if (!insideSprintDdls.length) return
+        const target = insideSprintDdls[0]
+        const targetKey = `${target.id || target.note_date}-${target.ddl_date}`
+        if (dismissedSprintShiftKey.value === targetKey) return
+
+        const recommendation = computePreSprintMoveWindow(target, sprintWindow.sprintStart)
+        if (!recommendation) return
+        sprintShiftPrompt.value = {
+          ...target,
+          recommendation_start: recommendation.recommendationStart,
+          recommendation_end: recommendation.recommendationEnd,
+          recommended_date: recommendation.bestDate
+        }
+        sprintMoveDate.value = recommendation.bestDate
+        return
+      }
+
+      if (today <= sprintWindow.examDate) {
+        const urgent = activeDdl
+          .filter(note => note.ddl_date <= examKey)
+          .filter(note => (note.stress_score || 0) >= 75)
+          .sort((a, b) => (b.stress_score || 0) - (a.stress_score || 0))
+
+        if (!urgent.length) return
+        const target = urgent[0]
+        const targetKey = `${target.id || target.note_date}-${target.ddl_date}`
+        if (dismissedSprintUrgentKey.value === targetKey) return
+        sprintUrgentPrompt.value = target
+      }
+    }
+
     const saveDateData = async () => {
       if (selectedDate.value) {
         try {
@@ -262,12 +514,13 @@ export default {
           
           // 调用后端 API 保存数据
           // DDL日期就是标注的日期本身
-          const response = await axios.post('/calendar-notes', {
+          const response = await axios.post('/api/v1/calendar-notes/', {
             note_date: key,
             note_text: currentNote.value.trim() || null,
             color: '#ffffff',  // 固定为白色，不再由用户选择
             progress: currentProgress.value,
-            ddl_date: key  // DDL日期 = 标注日期
+            ddl_date: key,  // DDL日期 = 标注日期
+            sprint_no_cancel: false
           }, {
             headers: {
               'Authorization': `Bearer ${token}`
@@ -283,6 +536,7 @@ export default {
             dateDdlDates.value[key] = key  // DDL日期就是标注日期
             dateStressScores.value[key] = response.data.stress_score || 0  // 保存后端返回的紧张分数
             console.log('日历备注保存成功，紧张分数:', response.data.stress_score)
+            await loadCalendarNotes()
           }
         } catch (error) {
           console.error('保存日历备注失败:', error)
@@ -305,7 +559,7 @@ export default {
           const key = formatDate(selectedDate.value)
           
           // 调用后端 API 删除数据
-          await axios.delete(`/calendar-notes/date/${key}`, {
+          await axios.delete(`/api/v1/calendar-notes/date/${key}`, {
             headers: {
               'Authorization': `Bearer ${token}`
             }
@@ -317,6 +571,7 @@ export default {
           delete dateDdlDates.value[key]
           delete dateStressScores.value[key]
           console.log('日历备注删除成功')
+          await loadCalendarNotes()
         } catch (error) {
           // 404 表示该日期没有备注，也算删除成功
           if (error.response && error.response.status === 404) {
@@ -332,6 +587,134 @@ export default {
         }
       }
       closeModal()
+    }
+
+    const moveOverdueDdl = async () => {
+      try {
+        const token = authStore.getToken
+        if (!token) {
+          alert('请先登录')
+          return
+        }
+        if (!overdueDdlPrompt.value) return
+        if (!selectedMoveDate.value) {
+          alert('请选择新的DDL日期')
+          return
+        }
+
+        const oldDate = overdueDdlPrompt.value.note_date
+        const newDate = selectedMoveDate.value
+
+        // 先删除旧日期记录，再创建新日期记录（保持一条DDL）
+        await axios.delete(`/api/v1/calendar-notes/date/${oldDate}`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+
+        await axios.post('/api/v1/calendar-notes/', {
+          note_date: newDate,
+          note_text: overdueDdlPrompt.value.note_text || null,
+          color: '#ffffff',
+          progress: overdueDdlPrompt.value.progress || 0,
+          ddl_date: newDate,
+          sprint_no_cancel: false
+        }, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+
+        await loadCalendarNotes()
+      } catch (error) {
+        console.error('挪动过期DDL失败:', error)
+        alert('挪动失败，请稍后重试')
+      }
+    }
+
+    const moveSprintDdlForward = async () => {
+      try {
+        const token = authStore.getToken
+        if (!token) {
+          alert('请先登录')
+          return
+        }
+        if (!sprintShiftPrompt.value || !sprintMoveDate.value) {
+          alert('请选择前移日期')
+          return
+        }
+
+        const newDate = sprintMoveDate.value
+
+        await axios.delete(`/api/v1/calendar-notes/${sprintShiftPrompt.value.id}`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+
+        await axios.post('/api/v1/calendar-notes/', {
+          note_date: newDate,
+          note_text: sprintShiftPrompt.value.note_text || null,
+          color: '#ffffff',
+          progress: sprintShiftPrompt.value.progress || 0,
+          ddl_date: newDate,
+          sprint_no_cancel: false
+        }, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+
+        sprintShiftPrompt.value = null
+        await loadCalendarNotes()
+      } catch (error) {
+        console.error('前移冲刺期DDL失败:', error)
+        alert('前移失败，请稍后重试')
+      }
+    }
+
+    const skipSprintShift = () => {
+      if (sprintShiftPrompt.value) {
+        dismissedSprintShiftKey.value = `${sprintShiftPrompt.value.id || sprintShiftPrompt.value.note_date}-${sprintShiftPrompt.value.ddl_date}`
+      }
+      sprintShiftPrompt.value = null
+    }
+
+    const cancelSprintUrgentDdl = async () => {
+      try {
+        const token = authStore.getToken
+        if (!token) {
+          alert('请先登录')
+          return
+        }
+        if (!sprintUrgentPrompt.value) return
+
+        await axios.delete(`/api/v1/calendar-notes/${sprintUrgentPrompt.value.id}`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+
+        sprintUrgentPrompt.value = null
+        await loadCalendarNotes()
+      } catch (error) {
+        console.error('取消冲刺期紧急DDL失败:', error)
+        alert('取消失败，请稍后重试')
+      }
+    }
+
+    const keepSprintUrgentDdl = async () => {
+      try {
+        const token = authStore.getToken
+        if (!token) {
+          alert('请先登录')
+          return
+        }
+        if (!sprintUrgentPrompt.value) return
+
+        await axios.put(`/api/v1/calendar-notes/${sprintUrgentPrompt.value.id}`, {
+          sprint_no_cancel: true
+        }, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+
+        dismissedSprintUrgentKey.value = `${sprintUrgentPrompt.value.id || sprintUrgentPrompt.value.note_date}-${sprintUrgentPrompt.value.ddl_date}`
+        sprintUrgentPrompt.value = null
+        await loadCalendarNotes()
+      } catch (error) {
+        console.error('冲刺期选择不取消失败:', error)
+        alert('操作失败，请稍后重试')
+      }
     }
 
     const closeModal = () => {
@@ -368,13 +751,19 @@ export default {
           return
         }
 
-        const response = await axios.get('/calendar-notes', {
+        const response = await axios.get('/api/v1/calendar-notes/', {
           headers: {
             'Authorization': `Bearer ${token}`
           }
         })
 
         if (response.data && Array.isArray(response.data)) {
+          calendarNotesRaw.value = response.data
+          // 每次加载前清空，避免脏数据叠加
+          dateNotes.value = {}
+          dateProgress.value = {}
+          dateDdlDates.value = {}
+          dateStressScores.value = {}
           // 将数组格式的数据转换为对象格式
           response.data.forEach(note => {
             const key = note.note_date
@@ -386,6 +775,8 @@ export default {
             dateStressScores.value[key] = note.stress_score || 0
           })
           console.log('日历数据加载成功，共', response.data.length, '条记录')
+          refreshOverduePrompt()
+          refreshSprintPrompts()
         }
       } catch (error) {
         console.error('加载日历数据失败:', error)
@@ -423,9 +814,19 @@ export default {
       updateProgressDisplay,
       saveDateData,
       clearDateData,
+      moveOverdueDdl,
+      moveSprintDdlForward,
+      skipSprintShift,
+      cancelSprintUrgentDdl,
+      keepSprintUrgentDdl,
       closeModal,
       previousMonth,
-      nextMonth
+      nextMonth,
+      overdueDdlPrompt,
+      selectedMoveDate,
+      sprintShiftPrompt,
+      sprintMoveDate,
+      sprintUrgentPrompt
     }
   }
 }
@@ -899,6 +1300,52 @@ export default {
 .btn-save:hover {
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+}
+
+.overdue-planner {
+  margin-top: 16px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.overdue-text {
+  font-size: 14px;
+  color: #7c2d12;
+  line-height: 1.5;
+}
+
+.overdue-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.move-date-input {
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+
+.sprint-shift-planner {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.sprint-shift-planner .overdue-text {
+  color: #1e3a8a;
+}
+
+.sprint-cancel-planner {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.sprint-cancel-planner .overdue-text {
+  color: #7f1d1d;
 }
 
 /* 响应式设计 */

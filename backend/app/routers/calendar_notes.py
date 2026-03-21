@@ -1,5 +1,5 @@
 from typing import Annotated, List, Optional
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
@@ -13,7 +13,13 @@ from app.db.sqlite_database import get_database
 router = APIRouter()
 
 
-def calculate_stress_score(ddl_date: Optional[date], current_date: date, progress: int) -> int:
+def calculate_stress_score(
+    ddl_date: Optional[date],
+    current_date: date,
+    progress: int,
+    exam_date: Optional[date] = None,
+    sprint_no_cancel: bool = False
+) -> int:
     """
     计算DDL紧张分数
     
@@ -62,8 +68,15 @@ def calculate_stress_score(ddl_date: Optional[date], current_date: date, progres
         # 正常情况：时间权重50%，进度权重50%
         stress_score = time_stress * 0.5 + progress_stress * 0.5
     
-    # 确保分数在0-100范围内
-    return min(100, max(0, int(stress_score)))
+    stress_score = min(100, max(0, int(stress_score)))
+
+    # 冲刺期（考前90天）选择“不取消”时，给出算法降压豁免
+    if exam_date and sprint_no_cancel:
+        sprint_start = exam_date - timedelta(days=90)
+        if sprint_start <= current_date <= exam_date and stress_score >= 75:
+            stress_score = min(74, max(45, int(stress_score * 0.8)))
+
+    return stress_score
 
 @router.post("/", response_model=CalendarNoteOut, status_code=status.HTTP_201_CREATED)
 async def create_calendar_note(
@@ -75,7 +88,10 @@ async def create_calendar_note(
     try:
         # 计算紧张分数
         current_date = date.today()
-        stress_score = calculate_stress_score(note.ddl_date, current_date, note.progress)
+        user_exam_date = current_user.exam_date.date() if current_user.exam_date else None
+        stress_score = calculate_stress_score(
+            note.ddl_date, current_date, note.progress, user_exam_date, note.sprint_no_cancel
+        )
         
         # 检查该日期是否已存在备注
         result = await db.execute(
@@ -94,6 +110,7 @@ async def create_calendar_note(
             existing_note.color = note.color
             existing_note.progress = note.progress
             existing_note.ddl_date = note.ddl_date
+            existing_note.sprint_no_cancel = note.sprint_no_cancel
             existing_note.stress_score = stress_score
             existing_note.updated_at = datetime.utcnow()
             await db.commit()
@@ -108,6 +125,7 @@ async def create_calendar_note(
                 color=note.color,
                 progress=note.progress,
                 ddl_date=note.ddl_date,
+                sprint_no_cancel=note.sprint_no_cancel,
                 stress_score=stress_score,
                 created_at=datetime.utcnow(),
                 updated_at=datetime.utcnow()
@@ -187,10 +205,15 @@ async def update_calendar_note(
         note.progress = note_update.progress
     if note_update.ddl_date is not None:
         note.ddl_date = note_update.ddl_date
+    if note_update.sprint_no_cancel is not None:
+        note.sprint_no_cancel = note_update.sprint_no_cancel
     
     # 重新计算紧张分数
     current_date = date.today()
-    note.stress_score = calculate_stress_score(note.ddl_date, current_date, note.progress)
+    user_exam_date = current_user.exam_date.date() if current_user.exam_date else None
+    note.stress_score = calculate_stress_score(
+        note.ddl_date, current_date, note.progress, user_exam_date, note.sprint_no_cancel
+    )
     
     note.updated_at = datetime.utcnow()
     
@@ -285,7 +308,10 @@ async def get_stress_scores_by_range(
     
     for note in notes:
         # 重新计算紧张分数
-        new_stress_score = calculate_stress_score(note.ddl_date, current_date, note.progress)
+        user_exam_date = current_user.exam_date.date() if current_user.exam_date else None
+        new_stress_score = calculate_stress_score(
+            note.ddl_date, current_date, note.progress, user_exam_date, note.sprint_no_cancel
+        )
         
         # 如果分数发生变化，更新数据库
         if new_stress_score != note.stress_score:
@@ -321,7 +347,10 @@ async def recalculate_all_stress_scores(
         
         for note in notes:
             # 重新计算紧张分数
-            new_stress_score = calculate_stress_score(note.ddl_date, current_date, note.progress)
+            user_exam_date = current_user.exam_date.date() if current_user.exam_date else None
+            new_stress_score = calculate_stress_score(
+                note.ddl_date, current_date, note.progress, user_exam_date, note.sprint_no_cancel
+            )
             
             # 如果分数发生变化，更新
             if new_stress_score != note.stress_score:

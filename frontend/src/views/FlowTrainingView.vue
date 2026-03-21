@@ -1,5 +1,32 @@
 <template>
   <div class="flow-training-container">
+    <div class="nature-bg" aria-hidden="true">
+      <div class="sun-glow"></div>
+      <div class="mist-layer mist-1"></div>
+      <div class="mist-layer mist-2"></div>
+      <div class="grass-strip"></div>
+      <div class="grass-cluster">
+        <span
+          v-for="n in 22"
+          :key="`grass-${n}`"
+          class="grass-blade"
+          :style="{ '--i': n, '--h': `${38 + (n % 7) * 7}px` }"
+        ></span>
+      </div>
+      <div class="dew-layer">
+        <span
+          v-for="n in 16"
+          :key="`dew-${n}`"
+          class="dew-drop"
+          :style="{
+            '--x': `${4 + (n * 6) % 92}%`,
+            '--y': `${76 + (n % 4) * 3}%`,
+            '--size': `${8 + (n % 3) * 3}px`,
+            '--delay': `${(n % 6) * 0.7}s`
+          }"
+        ></span>
+      </div>
+    </div>
     <!-- 顶部栏 -->
     <div class="top-bar">
       <button class="back-button" @click="goBack" title="返回主界面">
@@ -73,17 +100,32 @@
       <div class="right-panel">
         <div class="panel-header">
           <h3>🎯 长期计划</h3>
+          <button class="add-goal-btn" @click="addGoalWidget">+ 添加</button>
         </div>
         <div class="long-term-goals">
-          <div v-for="(goal, index) in longTermGoals" :key="index" class="goal-card" :style="{ background: goal.color }">
+          <div v-for="(goal, index) in longTermGoals" :key="goal.id" class="goal-card" :style="{ background: goal.color }">
             <div class="goal-content">
-              <div class="goal-title">{{ goal.title }}</div>
+              <div class="goal-header">
+                <div class="goal-title">{{ goal.title }}</div>
+                <button class="delete-goal-btn" @click="removeGoalWidget(index)">删除</button>
+              </div>
               <div class="goal-description">{{ goal.description }}</div>
               <div class="goal-progress">
                 <div class="progress-bar">
                   <div class="progress-fill" :style="{ width: goal.progress + '%' }"></div>
                 </div>
                 <span class="progress-text">{{ goal.progress }}%</span>
+              </div>
+              <div class="goal-progress-editor">
+                <input
+                  class="goal-progress-slider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  :value="goal.progress"
+                  @input="updateGoalProgress(index, Number($event.target.value))"
+                />
               </div>
             </div>
           </div>
@@ -169,6 +211,15 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 export default {
   name: 'FlowTrainingView',
   setup() {
+    const LONG_TERM_GOALS_STORAGE_KEY = 'flow_training_long_term_goals'
+    const GOAL_COLORS = [
+      'linear-gradient(135deg, rgba(168, 237, 234, 0.3) 0%, rgba(179, 229, 252, 0.3) 100%)',
+      'linear-gradient(135deg, rgba(254, 214, 227, 0.3) 0%, rgba(255, 238, 173, 0.3) 100%)',
+      'linear-gradient(135deg, rgba(179, 229, 252, 0.3) 0%, rgba(198, 219, 239, 0.3) 100%)',
+      'linear-gradient(135deg, rgba(198, 246, 213, 0.3) 0%, rgba(168, 237, 234, 0.3) 100%)',
+      'linear-gradient(135deg, rgba(255, 230, 230, 0.3) 0%, rgba(255, 238, 173, 0.3) 100%)',
+      'linear-gradient(135deg, rgba(230, 220, 250, 0.3) 0%, rgba(254, 214, 227, 0.3) 100%)'
+    ]
     const timer = ref(0)
     const selectedTime = ref(0)
     const originalTime = ref(0)
@@ -213,45 +264,74 @@ export default {
       { icon: '📊', title: '错题整理', estimatedTime: '40分钟', completed: false }
     ])
 
-    // 长期计划数据
-    const longTermGoals = ref([
+    const buildDefaultLongTermGoals = () => ([
       {
+        id: 'goal-math',
         title: '数学目标',
         description: '复习完高等数学全部章节',
         progress: 65,
         color: 'linear-gradient(135deg, rgba(168, 237, 234, 0.3) 0%, rgba(179, 229, 252, 0.3) 100%)'
       },
       {
+        id: 'goal-english',
         title: '英语目标',
         description: '词汇量达到8000+',
         progress: 45,
         color: 'linear-gradient(135deg, rgba(254, 214, 227, 0.3) 0%, rgba(255, 238, 173, 0.3) 100%)'
       },
       {
+        id: 'goal-politics',
         title: '政治目标',
         description: '考研政治目标90+',
         progress: 30,
         color: 'linear-gradient(135deg, rgba(179, 229, 252, 0.3) 0%, rgba(198, 219, 239, 0.3) 100%)'
       },
       {
+        id: 'goal-final',
         title: '最终目标',
         description: '上岸南开大学',
         progress: 55,
         color: 'linear-gradient(135deg, rgba(198, 246, 213, 0.3) 0%, rgba(168, 237, 234, 0.3) 100%)'
       },
       {
+        id: 'goal-major',
         title: '专业课目标',
         description: '专业课达到130+',
         progress: 40,
         color: 'linear-gradient(135deg, rgba(255, 230, 230, 0.3) 0%, rgba(255, 238, 173, 0.3) 100%)'
       },
       {
+        id: 'goal-total',
         title: '综合目标',
         description: '总分超过380分',
         progress: 50,
         color: 'linear-gradient(135deg, rgba(230, 220, 250, 0.3) 0%, rgba(254, 214, 227, 0.3) 100%)'
       }
     ])
+    const longTermGoals = ref(buildDefaultLongTermGoals())
+
+    const persistLongTermGoals = () => {
+      localStorage.setItem(LONG_TERM_GOALS_STORAGE_KEY, JSON.stringify(longTermGoals.value))
+    }
+
+    const loadLongTermGoals = () => {
+      const raw = localStorage.getItem(LONG_TERM_GOALS_STORAGE_KEY)
+      if (!raw) return
+      try {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          longTermGoals.value = parsed.map((goal, index) => ({
+            id: goal.id || `goal-${Date.now()}-${index}`,
+            title: goal.title || `长期目标${index + 1}`,
+            description: goal.description || '请输入目标描述',
+            progress: Math.min(100, Math.max(0, Number(goal.progress) || 0)),
+            color: goal.color || GOAL_COLORS[index % GOAL_COLORS.length]
+          }))
+        }
+      } catch (e) {
+        console.warn('长期计划读取失败，使用默认值')
+      }
+    }
 
     const formattedTime = computed(() => {
       const minutes = Math.floor(timer.value / 60)
@@ -387,6 +467,36 @@ export default {
       todayTasks.value[index].completed = !todayTasks.value[index].completed
     }
 
+    const updateGoalProgress = (index, progress) => {
+      const next = Math.min(100, Math.max(0, Number(progress) || 0))
+      longTermGoals.value[index].progress = next
+      persistLongTermGoals()
+    }
+
+    const addGoalWidget = () => {
+      const title = (window.prompt('请输入新长期计划标题：', `新目标${longTermGoals.value.length + 1}`) || '').trim()
+      if (!title) return
+      const description = (window.prompt('请输入目标描述：', '请填写你的长期目标说明') || '请填写你的长期目标说明').trim()
+      const index = longTermGoals.value.length
+      longTermGoals.value.push({
+        id: `goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        title,
+        description: description || '请填写你的长期目标说明',
+        progress: 0,
+        color: GOAL_COLORS[index % GOAL_COLORS.length]
+      })
+      persistLongTermGoals()
+    }
+
+    const removeGoalWidget = (index) => {
+      if (longTermGoals.value.length <= 1) {
+        alert('至少保留一个长期计划')
+        return
+      }
+      longTermGoals.value.splice(index, 1)
+      persistLongTermGoals()
+    }
+
     const toggleMusic = () => {
       isMusicPlaying.value = !isMusicPlaying.value
       if (isMusicPlaying.value) {
@@ -483,6 +593,7 @@ export default {
     }
 
     onMounted(() => {
+      loadLongTermGoals()
       setRandomMotivation()
     })
 
@@ -524,6 +635,9 @@ export default {
       stopSession,
       resetSession,
       toggleTask,
+      updateGoalProgress,
+      addGoalWidget,
+      removeGoalWidget,
       toggleMusic,
       adjustBrightness,
       openToolbox,
@@ -546,16 +660,109 @@ export default {
   padding: 0;
   margin: 0;
   min-height: 100vh;
-  background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%);
+  background: linear-gradient(180deg, #ecfaef 0%, #d8f2df 35%, #b8e3c4 70%, #98d3ab 100%);
   font-family: 'Noto Sans SC', 'SF Pro Display', -apple-system, BlinkMacSystemFont, sans-serif;
   color: #2c3e50;
   position: relative;
   overflow-x: hidden;
 }
 
+.nature-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.sun-glow {
+  position: absolute;
+  top: -120px;
+  right: -80px;
+  width: 360px;
+  height: 360px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(212, 255, 215, 0.45) 0%, rgba(212, 255, 215, 0.08) 50%, transparent 70%);
+  animation: sunPulse 6s ease-in-out infinite;
+}
+
+.mist-layer {
+  position: absolute;
+  width: 130%;
+  height: 170px;
+  left: -15%;
+  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.1) 45%, transparent 75%);
+  filter: blur(6px);
+}
+
+.mist-1 {
+  top: 16%;
+  animation: mistDrift 18s ease-in-out infinite;
+}
+
+.mist-2 {
+  top: 28%;
+  opacity: 0.6;
+  animation: mistDriftReverse 22s ease-in-out infinite;
+}
+
+
+.grass-strip {
+  position: absolute;
+  left: -5%;
+  right: -5%;
+  bottom: 0;
+  height: 34%;
+  background: linear-gradient(180deg, rgba(126, 198, 147, 0.35) 0%, rgba(84, 162, 108, 0.58) 70%, rgba(60, 130, 85, 0.74) 100%);
+  border-top-left-radius: 38% 30%;
+  border-top-right-radius: 38% 30%;
+}
+
+.grass-cluster {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 40%;
+}
+
+.grass-blade {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--i) * 4.5%);
+  width: 2px;
+  height: calc(var(--h) * 1.45);
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(99, 173, 114, 0.22) 0%, rgba(47, 121, 73, 0.96) 100%);
+  transform-origin: bottom center;
+  animation: sway 4.5s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.12s);
+}
+
+.dew-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.dew-drop {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.95) 0%, rgba(200, 243, 255, 0.7) 45%, rgba(180, 233, 255, 0.15) 100%);
+  box-shadow: 0 0 8px rgba(210, 245, 255, 0.55);
+  animation: dewBlink 3.6s ease-in-out infinite;
+  animation-delay: var(--delay);
+}
+
 /* 深色模式 */
 .flow-training-container.dark-mode {
   background: linear-gradient(135deg, #2c3e50 0%, #34495e 50%, #4a5568 100%);
+}
+
+.flow-training-container.dark-mode .nature-bg {
+  opacity: 0.25;
 }
 
 /* 顶部栏 */
@@ -629,6 +836,8 @@ export default {
   padding: 0 20px;
   height: calc(100vh - 200px);
   overflow: hidden;
+  position: relative;
+  z-index: 2;
 }
 
 /* 左侧面板 - 今日计划 */
@@ -936,6 +1145,21 @@ export default {
   gap: 18px;
 }
 
+.add-goal-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #245a94;
+  background: rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+}
+
+.add-goal-btn:hover {
+  background: rgba(255, 255, 255, 0.95);
+}
+
 .goal-card {
   padding: 22px;
   border-radius: 18px;
@@ -957,6 +1181,28 @@ export default {
   font-size: 17px;
   font-weight: 700;
   margin-bottom: 10px;
+}
+
+.goal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.delete-goal-btn {
+  border: none;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.12);
+  color: #991b1b;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+
+.delete-goal-btn:hover {
+  background: rgba(220, 38, 38, 0.2);
 }
 
 .goal-description {
@@ -992,6 +1238,17 @@ export default {
   font-weight: 700;
 }
 
+.goal-progress-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.goal-progress-slider {
+  flex: 1;
+}
+
 /* 底部控制按钮 */
 .bottom-controls {
   position: fixed;
@@ -1006,7 +1263,34 @@ export default {
   border-radius: 40px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
   border: 2px solid rgba(255, 255, 255, 0.15);
+  z-index: 5;
 }
+
+@keyframes sway {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(5deg); }
+}
+
+@keyframes dewBlink {
+  0%, 100% { opacity: 0.35; transform: translateY(0); }
+  50% { opacity: 0.95; transform: translateY(-1px); }
+}
+
+@keyframes mistDrift {
+  0%, 100% { transform: translateX(-3%); }
+  50% { transform: translateX(4%); }
+}
+
+@keyframes mistDriftReverse {
+  0%, 100% { transform: translateX(3%); }
+  50% { transform: translateX(-4%); }
+}
+
+@keyframes sunPulse {
+  0%, 100% { transform: scale(1); opacity: 0.8; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
 
 .control-btn {
   width: 60px;

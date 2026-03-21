@@ -1,6 +1,6 @@
 from datetime import datetime, date
 from typing import Optional
-from sqlalchemy import Column, Integer, String, DateTime, Text, ForeignKey, Date
+from sqlalchemy import Column, Integer, String, DateTime, Text, ForeignKey, Date, Boolean
 from sqlalchemy.orm import relationship
 from app.db.sqlite_database import Base
 
@@ -16,6 +16,7 @@ class CalendarNote(Base):
     progress = Column(Integer, nullable=False, default=0)  # DDL进度 (0-100)
     ddl_date = Column(Date, nullable=True)  # DDL截止日期
     stress_score = Column(Integer, nullable=False, default=0)  # 紧张分数 (0-100)
+    sprint_no_cancel = Column(Boolean, nullable=False, default=False)  # 冲刺期提示后选择“不取消”
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     

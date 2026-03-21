@@ -111,6 +111,8 @@ OPENAI_API_KEY="your_openai_api_key_here"
 -   `MONGO_DB_NAME`: 数据库名称，例如 `kaoyan_mindcoach`。
 -   `SECRET_KEY`: 用于 JWT 签名的密钥，**请务必替换为强随机字符串**，例如使用 `openssl rand -hex 32` 生成。
 -   `OPENAI_API_KEY`: 您的 OpenAI API 密钥，用于 AI 情感分析和对话功能。如果未提供，AI 功能将使用模拟数据。
+-   
+-   `DEEPSEEK_API_KEY`: 您的 deepseek API 密钥，用于 AI 情感分析和对话功能。如果未提供，AI 功能将使用模拟数据。
 
 **安装 Python 依赖：**
 

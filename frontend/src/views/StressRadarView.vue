@@ -95,7 +95,7 @@
         <h3>📋 压力处方分析</h3>
         <button @click="closePrescription" class="close-btn">×</button>
       </div>
-      
+
       <!-- 压力来源分析 -->
       <div v-if="prescriptionData.analysis" class="stress-analysis">
         <h4>压力来源分析</h4>
@@ -116,6 +116,47 @@
           总体压力指数: <strong>{{ prescriptionData.analysis.total_score.toFixed(1) }}/100</strong>
         </div>
       </div>
+
+      <div
+        v-if="prescriptionData.analysis && (prescriptionData.analysis.persona || prescriptionData.analysis.empathy_message || prescriptionData.analysis.ddl_plan)"
+        class="dual-track-card"
+      >
+        <h4>🫶 AI 双轨关怀建议</h4>
+        <p v-if="prescriptionData.analysis.persona" class="persona-tag">
+          当前建议角色：{{ prescriptionData.analysis.persona }}
+        </p>
+        <div v-if="prescriptionData.analysis.empathy_message" class="empathy-text" v-html="renderedEmpathyMessage"></div>
+        <div v-if="prescriptionData.analysis.ddl_plan" class="ddl-plan">
+          <h5>📌 DDL 三步执行计划</h5>
+          <div v-html="renderedDdlPlan"></div>
+        </div>
+      </div>
+
+      <div
+        v-if="prescriptionData.analysis && prescriptionData.analysis.anti_guilt_level !== 'normal' && prescriptionData.analysis.rest_prescription"
+        class="rest-guard-card"
+      >
+        <h4>🧠 休息羞耻防护（DG6）</h4>
+        <p class="rest-script">{{ prescriptionData.analysis.rest_prescription.break_script }}</p>
+        <p class="rest-reason">触发原因：{{ prescriptionData.analysis.rest_prescription.break_reason }}</p>
+        <p class="rest-level">当前风险等级：{{ prescriptionData.analysis.anti_guilt_level || 'normal' }}</p>
+        <p v-if="isBreakActive" class="rest-lock-hint">当前已启动全页软锁恢复计时，请先短休息再继续。</p>
+
+        <div v-if="showMicroWins" class="micro-win-list">
+          <h5>✅ 微小成就三连</h5>
+          <div
+            v-for="(task, idx) in prescriptionData.analysis.micro_win_tasks || []"
+            :key="`${task}-${idx}`"
+            class="micro-win-item"
+            :class="{ done: microWinDone[idx] }"
+            @click="toggleMicroWin(idx)"
+          >
+            <span>{{ microWinDone[idx] ? '🎉' : '▫️' }}</span>
+            <span>{{ task }}</span>
+          </div>
+          <div v-if="allMicroWinsDone" class="micro-win-feedback">太好了！你已经重启学习状态，继续保持这个节奏！</div>
+        </div>
+      </div>
       
       <!-- AI 生成的处方内容 -->
       <div class="prescription-content">
@@ -127,17 +168,50 @@
         <span v-if="isGenerating" class="typing-cursor">|</span>
       </div>
     </div>
+
+    <!-- 全页软锁遮罩：休息计时期间覆盖整个应用 -->
+    <div v-if="isBreakActive" class="global-break-overlay">
+      <div class="global-break-modal">
+        <h3 class="global-break-title">🫶 先和自己缓一缓</h3>
+        <p class="global-break-script">{{ prescriptionData.analysis?.rest_prescription?.break_script }}</p>
+        <p class="global-break-reason">触发原因：{{ prescriptionData.analysis?.rest_prescription?.break_reason }}</p>
+
+        <div class="plant-stage">
+          <div class="plant-visual-area" :class="`plant-${currentPlantScene.key}`">
+            <img
+              v-if="currentPlantScene.image"
+              :src="currentPlantScene.image"
+              :alt="currentPlantScene.name"
+              class="plant-image"
+            />
+            <div v-else class="plant-symbol">{{ currentPlantScene.symbol }}</div>
+            <div class="plant-name">{{ currentPlantScene.name }}</div>
+          </div>
+          <div class="plant-poem-area">
+            <div class="plant-poem-title">今日植物语</div>
+            <div class="plant-poem-line">{{ currentPlantScene.currentPoem }}</div>
+          </div>
+        </div>
+
+        <div class="global-break-time">{{ breakTimeText }}</div>
+        <button class="skip-break-btn" @click="skipBreak">我准备好了，继续学习</button>
+      </div>
+    </div>
   </div>
 </template>
 
 <script>
-import { onMounted, ref, computed } from 'vue'
+import { onMounted, ref, computed, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/auth'
 import Chart from 'chart.js/auto'
 import axios from 'axios'
 import { marked } from 'marked'
 import InteractiveCalendar from '@/components/InteractiveCalendar.vue'
+import meiImg from '../../../src/mei.png'
+import lanImg from '../../../src/lan.png'
+import zhuImg from '../../../src/zhu.png'
+import juImg from '../../../src/ju.png'
 
 export default {
   name: 'StressRadarView',
@@ -239,7 +313,7 @@ export default {
         // 将日期转换为 UTC 时间的午夜零点，避免时区问题
         const dateToSave = new Date(editableExamDate.value + 'T00:00:00Z').toISOString()
 
-        const response = await axios.put('/auth/me', {
+        const response = await axios.put('/api/v1/auth/me', {
           exam_date: dateToSave
         }, {
           headers: {
@@ -269,7 +343,7 @@ export default {
         const token = authStore.getToken
         if (!token) return
 
-        const response = await axios.get('/sleeps/today', {
+        const response = await axios.get('/api/v1/sleeps/today', {
           headers: {
             'Authorization': `Bearer ${token}`
           }
@@ -301,7 +375,7 @@ export default {
           return
         }
 
-        await axios.post('/sleeps/', {
+        await axios.post('/api/v1/sleeps/', {
           sleep_hours: parseFloat(sleepHours.value)
         }, {
           headers: {
@@ -333,10 +407,10 @@ export default {
       try {
         // 同时获取情绪数据和睡眠数据
         const [moodResponse, sleepResponse] = await Promise.all([
-          axios.get('/moods/weekly-scores', {
+          axios.get('/api/v1/moods/weekly-scores', {
             headers: { 'Authorization': `Bearer ${token}` }
           }),
-          axios.get('/sleeps/weekly-data', {
+          axios.get('/api/v1/sleeps/weekly-data', {
             headers: { 'Authorization': `Bearer ${token}` }
           })
         ])
@@ -624,6 +698,58 @@ export default {
       analysis: null,
       prescription: ''
     })
+    const isBreakActive = ref(false)
+    const breakRemainingSeconds = ref(0)
+    const breakInitialSeconds = ref(0)
+    const breakTimer = ref(null)
+    const showMicroWins = ref(false)
+    const microWinDone = ref([false, false, false])
+    const plantScenes = [
+      {
+        key: 'plum',
+        name: '梅',
+        image: meiImg,
+        symbol: '🌸',
+        poems: [
+          '零落成泥碾作尘，只有香如故。',
+          '墙角数枝梅，凌寒独自开。',
+          '俏也不争春，只把春来报。'
+        ]
+      },
+      {
+        key: 'orchid',
+        name: '兰',
+        image: lanImg,
+        symbol: '🪻',
+        poems: [
+          '幽兰生前庭，含熏待清风。',
+          '兰生幽谷无人识，客种东轩遗我香。',
+          '气若兰兮长不改，心若兰兮终不移。'
+        ]
+      },
+      {
+        key: 'bamboo',
+        name: '竹',
+        image: zhuImg,
+        symbol: '🎋',
+        poems: [
+          '咬定青山不放松，立根原在破岩中。',
+          '未出土时先有节，及凌云处尚虚心。',
+          '宁可食无肉，不可居无竹。'
+        ]
+      },
+      {
+        key: 'chrysanthemum',
+        name: '菊',
+        image: juImg,
+        symbol: '🌼',
+        poems: [
+          '采菊东篱下，悠然见南山。',
+          '不是花中偏爱菊，此花开尽更无花。',
+          '待到重阳日，还来就菊花。'
+        ]
+      }
+    ]
 
     // 实时渲染 Markdown
     const renderedPrescription = computed(() => {
@@ -636,6 +762,87 @@ export default {
         return prescriptionData.value.prescription
       }
     })
+
+    const renderedEmpathyMessage = computed(() => {
+      const content = prescriptionData.value?.analysis?.empathy_message
+      if (!content) return ''
+      try {
+        return marked.parse(content)
+      } catch (e) {
+        return content
+      }
+    })
+
+    const renderedDdlPlan = computed(() => {
+      const content = prescriptionData.value?.analysis?.ddl_plan
+      if (!content) return ''
+      try {
+        return marked.parse(content)
+      } catch (e) {
+        return content
+      }
+    })
+
+    const breakTimeText = computed(() => {
+      const minutes = Math.floor(breakRemainingSeconds.value / 60).toString().padStart(2, '0')
+      const seconds = (breakRemainingSeconds.value % 60).toString().padStart(2, '0')
+      return `${minutes}:${seconds}`
+    })
+
+    const allMicroWinsDone = computed(() => microWinDone.value.every(Boolean))
+    const currentPlantScene = computed(() => {
+      const elapsedSeconds = Math.max(0, breakInitialSeconds.value - breakRemainingSeconds.value)
+      const sceneIndex = Math.floor(elapsedSeconds / 10)
+      const plantIndex = sceneIndex % plantScenes.length
+      const plant = plantScenes[plantIndex]
+      const cycleCount = Math.floor(sceneIndex / plantScenes.length)
+      const poems = Array.isArray(plant.poems) && plant.poems.length ? plant.poems : ['保持呼吸，慢慢恢复。']
+      const poemIndex = cycleCount % poems.length
+      return {
+        ...plant,
+        currentPoem: poems[poemIndex]
+      }
+    })
+
+    const clearBreakTimer = () => {
+      if (breakTimer.value) {
+        clearInterval(breakTimer.value)
+        breakTimer.value = null
+      }
+    }
+
+    const togglePageSoftLock = (active) => {
+      document.body.style.overflow = active ? 'hidden' : ''
+    }
+
+    const startSoftBreak = (minutes = 10) => {
+      clearBreakTimer()
+      isBreakActive.value = true
+      togglePageSoftLock(true)
+      showMicroWins.value = false
+      breakRemainingSeconds.value = Math.max(1, minutes) * 60
+      breakInitialSeconds.value = breakRemainingSeconds.value
+      breakTimer.value = setInterval(() => {
+        breakRemainingSeconds.value -= 1
+        if (breakRemainingSeconds.value <= 0) {
+          clearBreakTimer()
+          isBreakActive.value = false
+          togglePageSoftLock(false)
+          showMicroWins.value = true
+        }
+      }, 1000)
+    }
+
+    const skipBreak = () => {
+      clearBreakTimer()
+      isBreakActive.value = false
+      togglePageSoftLock(false)
+      showMicroWins.value = true
+    }
+
+    const toggleMicroWin = (idx) => {
+      microWinDone.value[idx] = !microWinDone.value[idx]
+    }
 
     // 生成压力处方
     const generatePrescription = async () => {
@@ -652,7 +859,10 @@ export default {
           analysis: null,
           prescription: ''
         }
-
+        isBreakActive.value = false
+        showMicroWins.value = false
+        microWinDone.value = [false, false, false]
+        clearBreakTimer()
         // 使用 fetch 进行流式接收（支持自定义 headers）
         const apiUrl = process.env.VUE_APP_API_BASE_URL || 'http://localhost:8000/api/v1'
         const response = await fetch(`${apiUrl}/stress-prescription/generate`, {
@@ -698,6 +908,10 @@ export default {
                 if (data.type === 'analysis') {
                   // 接收压力分析数据
                   prescriptionData.value.analysis = data.data
+                  const rest = data?.data?.rest_prescription
+                  if (rest?.should_break) {
+                    startSoftBreak(rest.break_minutes || 10)
+                  }
                 } else if (data.type === 'prescription') {
                   // 流式接收处方文本
                   prescriptionData.value.prescription += data.content
@@ -721,12 +935,16 @@ export default {
         alert(errorMsg)
         isGenerating.value = false
         showPrescription.value = false
+        togglePageSoftLock(false)
       }
     }
 
     // 关闭处方显示
     const closePrescription = () => {
       showPrescription.value = false
+      clearBreakTimer()
+      isBreakActive.value = false
+      togglePageSoftLock(false)
     }
 
     // 根据分数获取颜色
@@ -742,6 +960,11 @@ export default {
       initExamDate()
       checkTodaySleepRecord()
       fetchWeeklyData()
+    })
+
+    onBeforeUnmount(() => {
+      clearBreakTimer()
+      togglePageSoftLock(false)
     })
 
     return {
@@ -763,6 +986,16 @@ export default {
       showPrescription,
       prescriptionData,
       renderedPrescription,
+      renderedEmpathyMessage,
+      renderedDdlPlan,
+      isBreakActive,
+      breakTimeText,
+      currentPlantScene,
+      skipBreak,
+      showMicroWins,
+      microWinDone,
+      toggleMicroWin,
+      allMicroWinsDone,
       generatePrescription,
       closePrescription,
       getSourceColor
@@ -1066,6 +1299,233 @@ p {
   background-color: #007bff;
   animation: blink 1s step-end infinite;
   margin-left: 2px;
+}
+
+.dual-track-card {
+  background: rgba(245, 251, 255, 0.95);
+  border: 1px solid #d6ebff;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 14px 0;
+}
+
+.dual-track-card h4 {
+  margin: 0 0 10px 0;
+  color: #1f4f85;
+}
+
+.persona-tag {
+  display: inline-block;
+  margin: 0 0 10px 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #e8f3ff;
+  color: #245a94;
+  font-weight: 600;
+  font-size: 0.92em;
+}
+
+.empathy-text {
+  color: #2c3e50;
+  line-height: 1.65;
+}
+
+.ddl-plan {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #bfdcff;
+}
+
+.ddl-plan h5 {
+  margin: 0 0 6px 0;
+  color: #245a94;
+}
+
+.rest-guard-card {
+  background: rgba(255, 248, 232, 0.95);
+  border: 1px solid #ffe2a6;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 14px 0;
+}
+
+.rest-guard-card h4 {
+  margin: 0 0 8px 0;
+  color: #8a5a00;
+}
+
+.rest-script,
+.rest-reason,
+.rest-level {
+  margin: 6px 0;
+  color: #4a3b19;
+}
+.rest-lock-hint {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff7e6;
+  color: #8a5a00;
+  font-weight: 600;
+}
+
+.timer-title {
+  font-weight: 700;
+  color: #8a5a00;
+}
+
+.timer-value {
+  font-size: 1.4em;
+  font-weight: 800;
+  margin: 6px 0;
+  color: #d48806;
+}
+
+.skip-break-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  background: #ffd591;
+  color: #613400;
+  cursor: pointer;
+}
+
+.global-break-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.global-break-modal {
+  width: min(780px, 94vw);
+  background: #fffaf0;
+  border: 1px solid #f4d28b;
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  padding: 24px 22px;
+  text-align: center;
+}
+
+.global-break-title {
+  margin: 0 0 10px 0;
+  color: #8a5a00;
+}
+
+.global-break-script,
+.global-break-reason {
+  margin: 8px 0;
+  color: #5c430d;
+  line-height: 1.65;
+}
+
+.plant-stage {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 14px;
+  min-height: 260px;
+}
+
+.plant-visual-area {
+  border-radius: 14px;
+  border: 1px solid #e7d4a2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #f6ffe9 0%, #e9f8cf 100%);
+}
+
+.plant-symbol {
+  font-size: 72px;
+  line-height: 1;
+  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.12));
+}
+
+.plant-image {
+  width: 88%;
+  height: 180px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.plant-name {
+  margin-top: 10px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #3f6212;
+}
+
+.plant-poem-area {
+  border-radius: 14px;
+  border: 1px solid #e7d4a2;
+  background: #fffef8;
+  padding: 16px 14px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.plant-poem-title {
+  font-weight: 700;
+  color: #7c570a;
+  margin-bottom: 10px;
+}
+
+.plant-poem-line {
+  font-size: 18px;
+  line-height: 1.7;
+  color: #4c3710;
+}
+
+.plant-plum { background: linear-gradient(180deg, #fff0f7 0%, #ffe0ef 100%); }
+.plant-orchid { background: linear-gradient(180deg, #f4f0ff 0%, #e9e0ff 100%); }
+.plant-bamboo { background: linear-gradient(180deg, #f1ffe8 0%, #dff6cf 100%); }
+.plant-chrysanthemum { background: linear-gradient(180deg, #fffbe8 0%, #fff0ba 100%); }
+
+.global-break-time {
+  margin: 14px 0;
+  font-size: 2rem;
+  font-weight: 800;
+  color: #d48806;
+}
+
+.micro-win-list {
+  margin-top: 10px;
+  border-top: 1px dashed #e8c98a;
+  padding-top: 10px;
+}
+
+.micro-win-list h5 {
+  margin: 0 0 8px 0;
+  color: #8a5a00;
+}
+
+.micro-win-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.micro-win-item.done {
+  background: #f6ffed;
+  color: #237804;
+}
+
+.micro-win-feedback {
+  margin-top: 8px;
+  font-weight: 700;
+  color: #237804;
 }
 
 @keyframes blink {
